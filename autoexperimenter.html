@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoExperimenter AI — Standalone</title>
+  <meta name="description" content="Autonomous experimentation engine with AI agents — runs fully in-browser, no server needed." />
+
+  <!-- React + ReactDOM (UMD) -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+
+  <!-- Recharts (UMD) -->
+  <script src="https://unpkg.com/recharts@2.15.0/umd/Recharts.js"></script>
+
+  <!-- Lucide Icons via CDN (iife) -->
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+
+  <!-- jsPDF for PDF export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0f172a; color: #f8fafc; font-family: 'Courier New', monospace; }
+    select, input, button { font-family: inherit; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: #1e293b; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+
+    @keyframes pulse {
+      0%,100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+    @keyframes fadeInUp {
+      from { opacity: 0; transform: translateY(12px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes bounceIn {
+      0%   { transform: scale(0.8); opacity: 0; }
+      60%  { transform: scale(1.03); opacity: 1; }
+      100% { transform: scale(1);   opacity: 1; }
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .fade-in-up  { animation: fadeInUp 0.4s ease-out forwards; }
+    .bounce-in   { animation: bounceIn 0.65s cubic-bezier(0.175,0.885,0.32,1.275) forwards; }
+
+    /* Lucide icon via img shim — we create SVG icons inline */
+    .icon { display: inline-block; vertical-align: middle; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+/* ═══════════════════════════════════════════════════════════════
+   ░░  BACKEND SIMULATION (JavaScript port of Python logic)  ░░
+   ═══════════════════════════════════════════════════════════════ */
+
+// ── Utilities ────────────────────────────────────────────────────
+const randNorm = (mean = 0, std = 1) => {
+  // Box-Muller transform
+  const u = 1 - Math.random();
+  const v = Math.random();
+  return mean + std * Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+};
+const randUniform = (lo, hi) => lo + Math.random() * (hi - lo);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const randInt = (lo, hi) => Math.floor(randUniform(lo, hi + 1));
+
+// ── Environments ─────────────────────────────────────────────────
+const ENVIRONMENTS = {
+  math: {
+    name: "Math Optimization",
+    description: "Optimize f(x,y) = -(x-3)² - (y+2)² + 50",
+    param_bounds: { x: [-10, 10], y: [-10, 10] },
+    run(p) {
+      const x = p.x ?? 0, y = p.y ?? 0;
+      return Math.max(0, -(x-3)**2 - (y+2)**2 + 50 + randNorm(0, 0.5));
+    }
+  },
+  physics: {
+    name: "Physics (Projectile)",
+    description: "Maximize projectile range",
+    param_bounds: { angle:[0,90], velocity:[1,100], drag:[0,1], mass:[0.1,10] },
+    run(p) {
+      const angle = p.angle ?? 45, velocity = p.velocity ?? 50,
+            drag  = p.drag  ?? 0.1, mass    = p.mass ?? 5;
+      const dt = 0.01, g = 9.81;
+      let x = 0, y = 0;
+      let vx = velocity * Math.cos(angle * Math.PI / 180);
+      let vy = velocity * Math.sin(angle * Math.PI / 180);
+      for (let i = 0; i < 10000; i++) {
+        if (y < 0) break;
+        const speed = Math.sqrt(vx*vx + vy*vy);
+        const fx = -drag * vx * speed;
+        const fy = -drag * vy * speed - mass * g;
+        vx += (fx / mass) * dt;
+        vy += (fy / mass) * dt;
+        x  += vx * dt;
+        y  += vy * dt;
+      }
+      return Math.max(0, x + randNorm(0, 1));
+    }
+  },
+  chemistry: {
+    name: "Chemistry (Yield)",
+    description: "Maximize chemical reaction yield",
+    param_bounds: { temperature:[50,300], pressure:[1,10], concentration:[0.1,5], catalyst:[0,1] },
+    run(p) {
+      const T = p.temperature ?? 150, P = p.pressure ?? 5,
+            C = p.concentration ?? 2.5, cat = p.catalyst ?? 0.5;
+      const dist = ((T-180)/50)**2 + ((P-5)/2)**2 + ((C-2.5)/1.5)**2;
+      const base = 100 * Math.exp(-dist/2) * (0.8 + 0.2*cat);
+      return Math.min(100, Math.max(0, base + randNorm(0, 2)));
+    }
+  },
+  ml_tuning: {
+    name: "ML Hyperparameter",
+    description: "Hyperparameter search for an ML model",
+    param_bounds: { learning_rate:[1e-5,0.1], batch_size:[8,256], layers:[1,8], dropout:[0,0.7] },
+    run(p) {
+      const lr = p.learning_rate ?? 0.01, bs = p.batch_size ?? 64,
+            layers = p.layers ?? 4, dropout = p.dropout ?? 0.2;
+      const lr_d  = Math.log10(lr) - Math.log10(1e-3);
+      const bs_d  = (bs - 32) / 100;
+      const l_d   = (layers - 4) / 4;
+      const do_d  = (dropout - 0.3) / 0.5;
+      const dist  = lr_d**2 + bs_d**2 + l_d**2 + do_d**2;
+      return Math.min(100, Math.max(0, 95 * Math.exp(-dist/2) + randNorm(0, 0.5)));
+    }
+  },
+  warehouse: {
+    name: "Warehouse Robotics",
+    description: "Optimize warehouse robotics throughput",
+    param_bounds: { robot_speed:[0.5,5], buffer_size:[10,200], route_efficiency:[0.1,1], num_robots:[1,20] },
+    run(p) {
+      const speed   = p.robot_speed ?? 2, buf = p.buffer_size ?? 100,
+            eff     = p.route_efficiency ?? 0.8, robots = Math.round(p.num_robots ?? 10);
+      const buf_f   = Math.min(1, buf / (robots * 10));
+      const tp      = speed * robots * eff * buf_f * 50;
+      const risk    = (speed**2 * robots) / buf;
+      const eff_tp  = tp * (1 - Math.min(0.9, risk * 0.1));
+      return Math.max(0, eff_tp + randNorm(0, eff_tp * 0.05));
+    }
+  }
+};
+
+// ── Optimizers ───────────────────────────────────────────────────
+class RandomSearch {
+  constructor(pb) { this.pb = pb; }
+  ask() {
+    const p = {};
+    for (const [k,[lo,hi]] of Object.entries(this.pb)) p[k] = randUniform(lo, hi);
+    return [p, "Random Search"];
+  }
+  tell() {}
+}
+
+class BayesianOptimizer {
+  // Lightweight surrogate: GP approximation via RBF kernel mean prediction
+  constructor(pb) {
+    this.pb = pb;
+    this.observations = []; // [{params, score}]
+    this.explorationFactor = 2.0;
+  }
+  _normalise(p) {
+    const v = [];
+    for (const [k,[lo,hi]] of Object.entries(this.pb)) v.push((p[k] - lo) / (hi - lo));
+    return v;
+  }
+  _rbf(a, b, l = 0.3) {
+    const d2 = a.reduce((s, ai, i) => s + (ai - b[i])**2, 0);
+    return Math.exp(-d2 / (2 * l * l));
+  }
+  _predict(candidate) {
+    if (this.observations.length < 2) return { mean: 0.5, std: 1.0 };
+    const xs = this.observations.map(o => this._normalise(o.params));
+    const ys = this.observations.map(o => o.score);
+    const yMean = ys.reduce((a,b) => a+b, 0) / ys.length;
+    const yStd  = Math.sqrt(ys.reduce((s,y) => s+(y-yMean)**2, 0) / ys.length) || 1;
+    const xc  = this._normalise(candidate);
+    const k   = xs.map(x => this._rbf(x, xc));
+    const wSum = k.reduce((a,b)=>a+b, 0) || 1;
+    const mean = k.reduce((s,ki,i) => s + ki * (ys[i]-yMean)/yStd, 0) / wSum;
+    const std  = 1 - k.reduce((s,ki) => s + ki*ki, 0) / (wSum * wSum);
+    return { mean: mean * yStd + yMean, std: Math.sqrt(Math.abs(std)) };
+  }
+  ask() {
+    const candidates = Array.from({length: 250}, () => {
+      const p = {};
+      for (const [k,[lo,hi]] of Object.entries(this.pb)) p[k] = randUniform(lo, hi);
+      return p;
+    });
+    const best = candidates.reduce((bst, c) => {
+      const { mean, std } = this._predict(c);
+      const acq = mean + this.explorationFactor * std; // UCB
+      return acq > bst.acq ? { c, acq } : bst;
+    }, { c: candidates[0], acq: -Infinity });
+    return [best.c, "Bayesian Optimization"];
+  }
+  tell(p, score) { this.observations.push({ params: p, score }); }
+}
+
+class GeneticAlgorithm {
+  constructor(pb) {
+    this.pb = pb;
+    this.mutationRate = 0.2;
+    this.poolSize = 10;
+    this.population = [];
+    this.generationPool = this._initPool();
+  }
+  _initPool() {
+    return Array.from({length: this.poolSize}, () => {
+      const p = {};
+      for (const [k,[lo,hi]] of Object.entries(this.pb)) p[k] = randUniform(lo, hi);
+      return p;
+    });
+  }
+  ask() {
+    if (!this.generationPool.length) this._evolve();
+    return [this.generationPool.shift(), "Genetic Algorithm"];
+  }
+  tell(p, score) { this.population.push([p, score]); }
+  _evolve() {
+    this.population.sort((a, b) => b[1] - a[1]);
+    const parents = this.population.slice(0, Math.max(1, Math.floor(this.poolSize / 2)));
+    const pool = [];
+    while (pool.length < this.poolSize) {
+      const p1 = parents[randInt(0, parents.length-1)][0];
+      const p2 = parents[randInt(0, parents.length-1)][0];
+      const child = {};
+      for (const [k,[lo,hi]] of Object.entries(this.pb)) {
+        child[k] = Math.random() < 0.5 ? p1[k] : p2[k];
+        if (Math.random() < this.mutationRate) {
+          const rng = hi - lo;
+          child[k] = clamp(child[k] + randUniform(-0.2*rng, 0.2*rng), lo, hi);
+        }
+      }
+      pool.push(child);
+    }
+    this.generationPool = pool;
+    this.population = [];
+  }
+}
+
+class EnsembleOptimizer {
+  constructor(env) {
+    this.pb = env.param_bounds;
+    this.rs  = new RandomSearch(this.pb);
+    this.bay = new BayesianOptimizer(this.pb);
+    this.gen = new GeneticAlgorithm(this.pb);
+    this.rnd = 0;
+    this.prevBest = null;
+  }
+  ask() {
+    this.rnd++;
+    if (this.rnd <= 3) return this.rs.ask();
+    if (this.rnd % 2 === 0) return this.bay.ask();
+    return this.gen.ask();
+  }
+  tell(p, score) {
+    let reward = 0;
+    if (this.prevBest !== null) {
+      reward = (score - this.prevBest) / (Math.abs(this.prevBest) + 1);
+    } else {
+      reward = score;
+    }
+    if (this.prevBest === null || score > this.prevBest) this.prevBest = score;
+    this.bay.tell(p, score);
+    this.gen.tell(p, score);
+    if (reward > 0) this.gen.mutationRate = Math.max(0.01, this.gen.mutationRate * 0.9);
+    else            this.gen.mutationRate = Math.min(0.5,  this.gen.mutationRate * 1.1);
+    return reward;
+  }
+}
+
+// ── Agents (pure JS simulation) ──────────────────────────────────
+const AGENT_DEFS = [
+  { name: "explorer",  role: "EXPLORER 🔭",  bias: "exploration" },
+  { name: "optimizer", role: "OPTIMIZER ⚡",  bias: "exploitation" },
+  { name: "critic",    role: "CRITIC 🧐",     bias: "adversarial" },
+];
+const AGENT_REASONINGS = {
+  explorer:  [
+    "Pushing parameters to unexplored extremes to escape local optima. Conventional values are boring.",
+    "Sampling radically different regions of the search space. Bold moves win bold rewards.",
+    "Ignoring the safe zone intentionally—there may be hidden peaks at the boundaries.",
+  ],
+  optimizer: [
+    "Refining the neighborhood of the current best with surgical precision.",
+    "Micro-adjusting each parameter based on gradient-like signals from recent history.",
+    "Exploiting accumulated knowledge; small perturbations yield the highest expected gain.",
+  ],
+  critic:    [
+    "Challenging the optimiser's assumptions by testing an orthogonal region of the space.",
+    "Proposing an adversarial configuration to stress-test the current best hypothesis.",
+    "Questioning whether the best score is merely a local maximum; probing elsewhere.",
+  ],
+};
+const HYPOTHESES = {
+  explorer:  ["Extreme values may unlock a hidden global optimum.", "Boundary regions are statistically undersampled.", "Bold exploration will de-risk future exploit phases."],
+  optimizer: ["Tight refinement will squeeze out incremental gains.", "The global optimum lies very close to the current best.", "Micro-perturbations will improve the score by ~5%."],
+  critic:    ["The current best is a local optimum—this will confirm or deny it.", "Adversarial parameters will reveal fragility in the current regime.", "A counter-experiment will provide information that all others lack."],
+};
+
+function getAgentProposals(env, history, bestResult) {
+  return AGENT_DEFS.map(ag => {
+    const pb = env.param_bounds;
+    let params = {};
+
+    if (ag.bias === "exploration") {
+      // Pick random but skewed toward extremes
+      for (const [k,[lo,hi]] of Object.entries(pb)) {
+        const r = Math.random();
+        params[k] = r < 0.4 ? lo + randUniform(0,(hi-lo)*0.15)
+                  : r < 0.8 ? hi - randUniform(0,(hi-lo)*0.15)
+                  : randUniform(lo, hi);
+      }
+    } else if (ag.bias === "exploitation" && bestResult) {
+      // Nearby perturbation of best
+      for (const [k,[lo,hi]] of Object.entries(pb)) {
+        const rng   = hi - lo;
+        const base  = bestResult.params[k] ?? randUniform(lo, hi);
+        params[k]   = clamp(base + randNorm(0, rng * 0.08), lo, hi);
+      }
+    } else {
+      // Random / adversarial
+      for (const [k,[lo,hi]] of Object.entries(pb)) params[k] = randUniform(lo, hi);
+    }
+
+    const rix = arr => arr[randInt(0, arr.length-1)];
+    return {
+      agent:      ag.name,
+      role:       ag.role,
+      reasoning:  rix(AGENT_REASONINGS[ag.name]),
+      hypothesis: rix(HYPOTHESES[ag.name]),
+      params,
+      confidence: randInt(42, 97),
+    };
+  });
+}
+
+// ── Session runner ───────────────────────────────────────────────
+let activeSession = null;
+
+async function runSession(config, onMessage) {
+  const sessionId  = Math.random().toString(36).slice(2);
+  const env        = ENVIRONMENTS[config.environment] || ENVIRONMENTS.warehouse;
+  const totalRounds = Math.max(1, parseInt(config.rounds) || 20);
+
+  let opt;
+  const strategy = config.strategy || "ensemble";
+  if (strategy === "random")   opt = new RandomSearch(env.param_bounds);
+  else if (strategy === "bayesian") opt = new BayesianOptimizer(env.param_bounds);
+  else if (strategy === "genetic")  opt = new GeneticAlgorithm(env.param_bounds);
+  else opt = new EnsembleOptimizer(env);
+
+  activeSession = { id: sessionId, cancelled: false };
+
+  onMessage({ type: "session_start", session_id: sessionId, rounds: totalRounds });
+
+  const history   = [];
+  let bestScore   = -Infinity;
+  let bestParams  = {};
+
+  for (let rnd = 1; rnd <= totalRounds; rnd++) {
+    if (activeSession.cancelled) break;
+
+    // Small async yield so the UI can breathe
+    await new Promise(r => setTimeout(r, 40));
+    if (activeSession.cancelled) break;
+
+    let params, method, agentWinner = "System", reasoning = "Standard execution.", hypothesis = "N/A", confidence = 100;
+
+    const askResult = opt.ask();
+    const [p, m] = Array.isArray(askResult) ? askResult : [askResult, strategy];
+    params = p; method = m || strategy;
+
+    if (config.useAgents) {
+      const proposals = getAgentProposals(env, history, bestScore > -Infinity ? { params: bestParams, score: bestScore } : null);
+      onMessage({ type: "agent_thoughts", round: rnd, agents: proposals });
+      await new Promise(r => setTimeout(r, 180));
+      if (activeSession.cancelled) break;
+      const winner = [...proposals].sort((a,b) => b.confidence - a.confidence)[0];
+      params      = winner.params;
+      agentWinner = winner.agent;
+      reasoning   = winner.reasoning;
+      hypothesis  = winner.hypothesis;
+      confidence  = winner.confidence;
+    }
+
+    const score = env.run(params);
+    let reward  = 0;
+    if (strategy === "ensemble") {
+      reward = opt.tell(params, score);
+    } else {
+      opt.tell(params, score);
+      reward = history.length ? (score - bestScore) / (Math.abs(bestScore) + 1) : score;
+    }
+
+    let improvement = 0;
+    if (score > bestScore) {
+      improvement = bestScore > -Infinity ? score - bestScore : 0;
+      bestScore   = score;
+      bestParams  = { ...params };
+    }
+
+    const exp = {
+      session_id: sessionId, environment: config.environment,
+      round: rnd, agent: agentWinner, method,
+      params, score, best_score: bestScore,
+      metrics: { improvement }, reward, reasoning, hypothesis,
+    };
+    history.push(exp);
+
+    onMessage({ type: "experiment_result", ...exp, best_params: bestParams });
+  }
+
+  onMessage({
+    type: "session_complete",
+    best_score: bestScore,
+    best_params: bestParams,
+    total_rounds: totalRounds,
+    improvement: history.length > 1 ? bestScore - history[0].score : 0,
+    history,
+  });
+}
+
+// ── Export helpers ───────────────────────────────────────────────
+function exportCSV(history) {
+  if (!history.length) return;
+  const paramKeys = Object.keys(history[0].params);
+  const header    = ["round","environment","agent","method","score","best_score","reward","improvement",...paramKeys].join(",");
+  const rows      = history.map(h =>
+    [h.round, h.environment, h.agent, h.method,
+     h.score.toFixed(6), h.best_score.toFixed(6), (h.reward||0).toFixed(6),
+     (h.metrics?.improvement||0).toFixed(6),
+     ...paramKeys.map(k => (h.params[k]??0).toFixed(6))
+    ].join(",")
+  );
+  const blob = new Blob([[header,...rows].join("\n")], { type: "text/csv" });
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "experiments.csv" });
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+function exportPDF(history, bestScore, bestParams) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  doc.setFontSize(18);
+  doc.setTextColor(100, 30, 200);
+  doc.text("AutoExperimenter AI — Report", 14, 18);
+  doc.setFontSize(11);
+  doc.setTextColor(40, 40, 40);
+  doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 28);
+  doc.text(`Total Experiments: ${history.length}`, 14, 36);
+  doc.text(`Best Score: ${(bestScore||0).toFixed(5)}`, 14, 44);
+  if (bestParams) {
+    doc.text("Optimal Parameters:", 14, 52);
+    let y = 60;
+    for (const [k,v] of Object.entries(bestParams)) {
+      doc.text(`  ${k}: ${typeof v === "number" ? v.toFixed(5) : v}`, 14, y);
+      y += 7;
+    }
+  }
+  if (history.length) {
+    const last = history.slice(-20);
+    const startY = 120;
+    doc.setFontSize(12);
+    doc.text("Last 20 Rounds:", 14, startY);
+    doc.setFontSize(9);
+    last.forEach((h, i) => {
+      doc.text(`Rnd ${h.round} | ${h.method} | ${h.agent} | Score: ${h.score.toFixed(4)}`, 14, startY + 10 + i*7);
+    });
+  }
+  doc.save("autoexperimenter_report.pdf");
+}
+
+
+/* ═══════════════════════════════════════════════════════════════
+   ░░  REACT APPLICATION  ░░
+   ═══════════════════════════════════════════════════════════════ */
+const { useState, useEffect, useRef, useCallback } = React;
+// Lazy Recharts accessor — safe even if CDN is slow or unavailable
+function RC(name) {
+  return function(props) {
+    if (!window.Recharts) return React.createElement('div', {style:{color:'#ef4444',padding:'8px'}}, 'Recharts not loaded');
+    return React.createElement(window.Recharts[name], props, props && props.children);
+  };
+}
+const LineChart       = RC('LineChart');
+const Line            = RC('Line');
+const ScatterChart    = RC('ScatterChart');
+const Scatter         = RC('Scatter');
+const XAxis           = RC('XAxis');
+const YAxis           = RC('YAxis');
+const CartesianGrid   = RC('CartesianGrid');
+const RechartsTooltip = RC('Tooltip');
+const Legend          = RC('Legend');
+const ResponsiveContainer = RC('ResponsiveContainer');
+const BarChart        = RC('BarChart');
+const Bar             = RC('Bar');
+const ZAxis           = RC('ZAxis');
+const ReferenceLine   = RC('ReferenceLine');
+
+const DARK_THEME = {
+  bg: '#0f172a', cardBg: '#1e293b', text: '#f8fafc', textMuted: '#94a3b8',
+  border: '#334155', accentPurple: '#7c3aed', accentCyan: '#06b6d4',
+  success: '#10b981', warning: '#fbbf24', danger: '#ef4444',
+};
+const LIGHT_THEME = {
+  bg: '#f1f5f9', cardBg: '#ffffff', text: '#0f172a', textMuted: '#64748b',
+  border: '#e2e8f0', accentPurple: '#6d28d9', accentCyan: '#0891b2',
+  success: '#059669', warning: '#d97706', danger: '#dc2626',
+};
+
+// ── SVG Icon shims ───────────────────────────────────────────────
+const Icon = ({ name, size = 18, color = "currentColor" }) => {
+  const icons = {
+    BrainCircuit: `<circle cx="12" cy="12" r="3"/><path d="M6.3 20.3a2.4 2.4 0 003.4 0L12 18l2.3 2.3a2.4 2.4 0 003.4 0l.5-.5a2.4 2.4 0 000-3.4L16 14.1l.3-.3c.6-.7 1.4-1.1 2.3-1.1H21a2 2 0 002-2v-1a2 2 0 00-2-2h-2.4a3.7 3.7 0 01-2.9-1.4l-.1-.1A3.7 3.7 0 0013 5V4a2 2 0 00-2-2h-1a2 2 0 00-2 2v1c0 1-.4 1.9-1 2.5l-.1.1A3.7 3.7 0 014 9H3a2 2 0 00-2 2v1a2 2 0 002 2h2.4c.8 0 1.6.4 2.2 1.1l.4.4-2.2 2.2a2.4 2.4 0 000 3.4l.5.2z"/>`,
+    Activity:     `<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>`,
+    Play:         `<polygon points="5 3 19 12 5 21 5 3"/>`,
+    Square:       `<rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>`,
+    Download:     `<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>`,
+    Database:     `<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>`,
+    Sun:          `<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>`,
+    Moon:         `<path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>`,
+    Settings:     `<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/>`,
+  };
+  const d = icons[name] || icons.Activity;
+  return React.createElement("svg", {
+    xmlns:"http://www.w3.org/2000/svg", width: size, height: size, viewBox:"0 0 24 24",
+    fill:"none", stroke: color, strokeWidth:"2", strokeLinecap:"round",
+    strokeLinejoin:"round", style:{ display:"inline-block", verticalAlign:"middle", flexShrink:0 },
+    dangerouslySetInnerHTML:{ __html: d }
+  });
+};
+
+// ── Main App ─────────────────────────────────────────────────────
+function App() {
+  const [isDark, setIsDark]       = useState(true);
+  const theme = isDark ? DARK_THEME : LIGHT_THEME;
+
+  const [config, setConfig]       = useState({ environment:"warehouse", strategy:"ensemble", rounds:20, useAgents:true });
+  const [session, setSession]     = useState({ id:null, totalRounds:0, currentRound:0, status:"idle", bestScore:0, bestParams:null, improvement:0, methodCount:{} });
+  const [history, setHistory]     = useState([]);
+  const [agentsThinking, setAgentsThinking] = useState(false);
+  const [agentThoughts, setAgentThoughts]   = useState([]);
+  const [winnerAgent, setWinnerAgent]       = useState(null);
+  const [latestResult, setLatestResult]     = useState(null);
+  const [errorMsg, setErrorMsg]   = useState("");
+  const [allHistory, setAllHistory] = useState([]);
+
+  const logEndRef = useRef(null);
+  const sessionIdRef = useRef(null);
+
+  // body background sync
+  useEffect(() => { document.body.style.background = theme.bg; }, [theme.bg]);
+
+  const handleMessage = useCallback((data) => {
+    if (data.type === "session_start") {
+      sessionIdRef.current = data.session_id;
+      setSession(s => ({ ...s, id: data.session_id, totalRounds: data.rounds, status: "running", currentRound: 0, methodCount: {} }));
+      setHistory([]);
+      setAgentThoughts([]);
+      setWinnerAgent(null);
+      setLatestResult(null);
+      setErrorMsg("");
+    } else if (data.type === "agent_thoughts") {
+      setAgentsThinking(true);
+      setAgentThoughts(data.agents);
+      const w = [...data.agents].sort((a,b) => b.confidence - a.confidence)[0];
+      setWinnerAgent(w.agent);
+    } else if (data.type === "experiment_result") {
+      setAgentsThinking(false);
+      setHistory(prev => [...prev, data]);
+      setLatestResult(data);
+      setSession(s => {
+        const mc = { ...s.methodCount };
+        if (data.method) mc[data.method] = (mc[data.method] || 0) + 1;
+        return { ...s, currentRound: data.round, bestScore: data.best_score, bestParams: data.best_params, methodCount: mc };
+      });
+      setTimeout(() => logEndRef.current?.scrollIntoView({ behavior: "smooth" }), 80);
+    } else if (data.type === "session_complete") {
+      setSession(s => ({ ...s, status: "complete", bestScore: data.best_score, bestParams: data.best_params, improvement: data.improvement }));
+      setAllHistory(prev => [...prev, ...data.history]);
+    } else if (data.type === "error") {
+      setErrorMsg(data.message);
+      setSession(s => ({ ...s, status: "error" }));
+    }
+  }, []);
+
+  const startExperiment = useCallback(async () => {
+    if (session.status === "running") return;
+    try {
+      await runSession(config, handleMessage);
+    } catch(e) {
+      setErrorMsg(e.message);
+      setSession(s => ({ ...s, status: "error" }));
+    }
+  }, [config, handleMessage, session.status]);
+
+  const stopExperiment = useCallback(() => {
+    if (activeSession) { activeSession.cancelled = true; }
+    setSession(s => ({ ...s, status: "idle" }));
+  }, []);
+
+  // ── Derived chart data ─────────────────────────────────────────
+  const scoreData      = history.map(h => ({ round: h.round, score: +h.score.toFixed(4), best: +h.best_score.toFixed(4) }));
+  const paramKeys      = history.length ? Object.keys(history[0].params) : [];
+  const paramTrends    = history.slice(-20).map(h => { const o={round:h.round}; paramKeys.forEach(k=>o[k]=+h.params[k].toFixed(4)); return o; });
+  const scatterData    = history.map(h => ({ x: h.params[paramKeys[0]]??0, y: paramKeys[1] ? h.params[paramKeys[1]]??0 : 0, z: h.score, name:`R${h.round}` }));
+  const methodData     = Object.entries(session.methodCount).map(([name,count])=>({name,count}));
+  const COLORS         = ['#7c3aed','#06b6d4','#10b981','#fbbf24','#ef4444','#ec4899'];
+
+  // ── Styles shorthand ──────────────────────────────────────────
+  const S = {
+    app:    { backgroundColor: theme.bg, color: theme.text, minHeight: "100vh", padding: "20px 24px", fontFamily:"'Courier New', monospace", transition:"all 0.3s" },
+    card:   { backgroundColor: theme.cardBg, border:`1px solid ${theme.border}`, borderRadius:"10px", padding:"18px", marginBottom:"16px", boxShadow:"0 4px 16px rgba(0,0,0,0.18)" },
+    label:  { display:"block", marginBottom:"6px", color:theme.textMuted, fontSize:"13px" },
+    select: { width:"100%", padding:"8px 10px", borderRadius:"6px", backgroundColor:theme.bg, color:theme.text, border:`1px solid ${theme.border}`, outline:"none" },
+    btn:    (c, extra={}) => ({ display:"flex", alignItems:"center", gap:"6px", padding:"9px 20px", border:"none", borderRadius:"6px", cursor:"pointer", fontWeight:"bold", fontFamily:"'Courier New', monospace", ...c, ...extra }),
+    statVal:{ fontSize:"26px", fontWeight:"bold", margin:"6px 0", color:theme.accentCyan },
+    chart:  { height:"290px", width:"100%" },
+    logBox: { height:"290px", overflowY:"auto", backgroundColor: theme.bg, padding:"10px", borderRadius:"6px", border:`1px solid ${theme.border}`, fontSize:"12px" },
+  };
+
+  const pct = session.totalRounds ? (session.currentRound / session.totalRounds) * 100 : 0;
+
+  // ── Agent cards ───────────────────────────────────────────────
+  const agentCards = agentThoughts.length
+    ? React.createElement("div", { style:{ display:"flex", gap:"12px", flexWrap:"wrap" } },
+        agentThoughts.map((a,i) => {
+          const isW = a.agent === winnerAgent;
+          return React.createElement("div", {
+            key:i,
+            className:"fade-in-up",
+            style:{ flex:"1", minWidth:"220px", padding:"14px", borderRadius:"8px", backgroundColor:theme.bg, border:`1px solid ${isW?theme.warning:theme.border}`, boxShadow: isW?`0 0 12px ${theme.warning}55`:undefined },
+          },
+            React.createElement("h4", { style:{ marginTop:0, color:isW?theme.warning:theme.accentPurple, display:"flex", justifyContent:"space-between" } },
+              (a.role||a.agent).toUpperCase(), isW && React.createElement("span",null,"★ WINNER")
+            ),
+            React.createElement("div", { style:{ fontSize:"12px", color:theme.textMuted, marginBottom:"6px" } }, `Confidence: ${a.confidence}%`),
+            React.createElement("p", { style:{ fontSize:"12px", margin:"0 0 6px 0" } }, React.createElement("strong",null,"Reasoning: "), a.reasoning),
+            React.createElement("p", { style:{ fontSize:"12px", margin:0 } }, React.createElement("strong",null,"Hypothesis: "), a.hypothesis)
+          );
+        })
+      )
+    : React.createElement("div", { style:{color:theme.textMuted} }, "Waiting for agents...");
+
+  return React.createElement("div", { style: S.app },
+    // ── Header ────────────────────────────────────────────────
+    React.createElement("header", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:"20px" } },
+      React.createElement("h1", { style:{ display:"flex", alignItems:"center", gap:"10px", color:theme.accentCyan, margin:0, fontSize:"22px" } },
+        React.createElement(Icon, { name:"BrainCircuit", size:30, color:theme.accentCyan }), "AutoExperimenter AI"
+      ),
+      React.createElement("div", { style:{ display:"flex", gap:"14px", alignItems:"center" } },
+        React.createElement("span", { style:{ color:theme.success, display:"flex", alignItems:"center", gap:"4px", fontSize:"13px" } },
+          React.createElement(Icon, { name:"Activity", size:15, color:theme.success }), "Standalone Mode"
+        ),
+        React.createElement("button", {
+          style: S.btn({ backgroundColor:theme.cardBg, color:theme.text, border:`1px solid ${theme.border}` }),
+          onClick: ()=>setIsDark(!isDark)
+        }, React.createElement(Icon, { name: isDark?"Sun":"Moon", size:16 }))
+      )
+    ),
+
+    // ── Error ─────────────────────────────────────────────────
+    errorMsg && React.createElement("div", { style:{...S.card, borderColor:theme.danger, color:theme.danger} }, errorMsg),
+
+    // ── Controls ──────────────────────────────────────────────
+    React.createElement("div", { style: S.card },
+      React.createElement("div", { style:{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))", gap:"16px", marginBottom:"14px" } },
+        // Environment
+        React.createElement("div", null,
+          React.createElement("label", { style:S.label }, "Environment"),
+          React.createElement("select", { style:S.select, value:config.environment, disabled:session.status==="running",
+            onChange: e=>setConfig({...config,environment:e.target.value}) },
+            Object.entries(ENVIRONMENTS).map(([k,v])=>React.createElement("option",{key:k,value:k},v.name))
+          )
+        ),
+        // Strategy
+        React.createElement("div", null,
+          React.createElement("label", { style:S.label }, "Strategy"),
+          React.createElement("select", { style:S.select, value:config.strategy, disabled:session.status==="running",
+            onChange: e=>setConfig({...config,strategy:e.target.value}) },
+            React.createElement("option",{value:"ensemble"},"Ensemble (All)"),
+            React.createElement("option",{value:"bayesian"},"Bayesian Only"),
+            React.createElement("option",{value:"genetic"},"Genetic Only"),
+            React.createElement("option",{value:"random"},"Random Search"),
+          )
+        ),
+        // Rounds
+        React.createElement("div", null,
+          React.createElement("label", { style:S.label }, `Rounds: ${config.rounds}`),
+          React.createElement("input", { type:"range", min:5, max:100, style:{ width:"100%", cursor:"pointer" },
+            value:config.rounds, disabled:session.status==="running",
+            onChange: e=>setConfig({...config,rounds:parseInt(e.target.value)}) })
+        ),
+        // Agents toggle
+        React.createElement("div", { style:{ display:"flex", alignItems:"flex-end", paddingBottom:"6px" } },
+          React.createElement("label", { style:{ display:"flex", alignItems:"center", gap:"8px", cursor:"pointer" } },
+            React.createElement("input", { type:"checkbox", checked:config.useAgents, disabled:session.status==="running",
+              onChange: e=>setConfig({...config,useAgents:e.target.checked}) }),
+            "Use AI Agents"
+          )
+        )
+      ),
+
+      // Buttons row
+      React.createElement("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:"10px" } },
+        React.createElement("div", { style:{ display:"flex", gap:"12px" } },
+          React.createElement("button", {
+            style: S.btn({ backgroundColor:theme.accentPurple, color:"#fff" }, { opacity: session.status==="running"?0.5:1 }),
+            onClick: startExperiment, disabled: session.status==="running"
+          }, React.createElement(Icon,{name:"Play",size:16,color:"#fff"}), "START"),
+          React.createElement("button", {
+            style: S.btn({ backgroundColor:"transparent", color:theme.text, border:`1px solid ${theme.border}` }, { opacity:session.status!=="running"?0.4:1 }),
+            onClick: stopExperiment, disabled: session.status!=="running"
+          }, React.createElement(Icon,{name:"Square",size:16}), "CANCEL"),
+        ),
+        React.createElement("div", { style:{ display:"flex", gap:"12px" } },
+          React.createElement("button", {
+            style: S.btn({ backgroundColor:"transparent", color:theme.text, border:`1px solid ${theme.border}` }),
+            onClick: ()=>exportCSV(allHistory.length?allHistory:history)
+          }, React.createElement(Icon,{name:"Database",size:15}), "CSV"),
+          React.createElement("button", {
+            style: S.btn({ backgroundColor:"transparent", color:theme.text, border:`1px solid ${theme.border}` }),
+            onClick: ()=>exportPDF(allHistory.length?allHistory:history, session.bestScore, session.bestParams)
+          }, React.createElement(Icon,{name:"Download",size:15}), "PDF"),
+        )
+      ),
+
+      // Progress bar
+      session.status !== "idle" && React.createElement("div", {
+        style:{ height:"8px", width:"100%", backgroundColor:theme.bg, borderRadius:"4px", overflow:"hidden", marginTop:"14px" } },
+        React.createElement("div", {
+          style:{ height:"100%", backgroundColor:theme.accentCyan, transition:"width 0.3s ease", width:`${pct}%`, borderRadius:"4px" }
+        })
+      )
+    ),
+
+    // ── Stats row ─────────────────────────────────────────────
+    React.createElement("div", { style:{ ...S.card, display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))", gap:"12px", textAlign:"center" } },
+      ...[
+        ["Experiments", `${session.currentRound} / ${session.totalRounds||"—"}`],
+        ["Best Score",  session.bestScore && session.bestScore > -Infinity ? session.bestScore.toFixed(4) : "—"],
+        ["Latest Score",latestResult ? latestResult.score.toFixed(4) : "—"],
+        ["Latest Method",latestResult ? latestResult.method : "—"],
+      ].map(([label,val])=>
+        React.createElement("div",{key:label},
+          React.createElement("div",{style:S.label}, label),
+          React.createElement("div",{style:{ ...S.statVal, fontSize: label==="Latest Method"?"15px":"26px", paddingTop: label==="Latest Method"?"8px":"0" }}, val)
+        )
+      )
+    ),
+
+    // ── Charts row 1 ──────────────────────────────────────────
+    React.createElement("div", { style:{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"16px", marginBottom:"16px" } },
+      // Score Progression
+      React.createElement("div", { style: S.card },
+        React.createElement("h3", { style:{marginTop:0, display:"flex", alignItems:"center", gap:"6px"} },
+          React.createElement(Icon,{name:"Activity",size:16}), "Score Progression"),
+        React.createElement("div", { style: S.chart },
+          React.createElement(ResponsiveContainer,{width:"100%",height:"100%"},
+            React.createElement(LineChart, { data:scoreData, margin:{top:5,right:20,bottom:5,left:0} },
+              React.createElement(CartesianGrid, { strokeDasharray:"3 3", stroke:theme.border }),
+              React.createElement(XAxis, { dataKey:"round", stroke:theme.textMuted }),
+              React.createElement(YAxis, { stroke:theme.textMuted }),
+              React.createElement(RechartsTooltip, { contentStyle:{ backgroundColor:theme.cardBg, borderColor:theme.border, color:theme.text } }),
+              React.createElement(Legend),
+              React.createElement(Line, { type:"monotone", dataKey:"score", stroke:theme.accentCyan, dot:false, isAnimationActive:false }),
+              React.createElement(Line, { type:"stepAfter", dataKey:"best", stroke:theme.success, strokeDasharray:"5 5", dot:false, isAnimationActive:false })
+            )
+          )
+        )
+      ),
+      // Parameter Space
+      React.createElement("div", { style: S.card },
+        React.createElement("h3", { style:{marginTop:0, display:"flex", alignItems:"center", gap:"6px"} },
+          React.createElement(Icon,{name:"Settings",size:16}), "Parameter Space (2D)"),
+        React.createElement("div", { style: S.chart },
+          React.createElement(ResponsiveContainer,{width:"100%",height:"100%"},
+            React.createElement(ScatterChart, { margin:{top:10,right:20,bottom:10,left:0} },
+              React.createElement(CartesianGrid, { strokeDasharray:"3 3", stroke:theme.border }),
+              React.createElement(XAxis, { type:"number", dataKey:"x", name:paramKeys[0]||"X", stroke:theme.textMuted }),
+              React.createElement(YAxis, { type:"number", dataKey:"y", name:paramKeys[1]||"Y", stroke:theme.textMuted }),
+              React.createElement(ZAxis, { type:"number", dataKey:"z", range:[20,200], name:"Score" }),
+              React.createElement(RechartsTooltip, { contentStyle:{ backgroundColor:theme.cardBg, borderColor:theme.border, color:theme.text } }),
+              React.createElement(Scatter, { name:"Experiments", data:scatterData, fill:theme.accentPurple, isAnimationActive:false })
+            )
+          )
+        )
+      )
+    ),
+
+    // ── Agent Reasoning ───────────────────────────────────────
+    config.useAgents && React.createElement("div", { style: S.card },
+      React.createElement("h3", { style:{ marginTop:0, display:"flex", alignItems:"center", gap:"8px" } },
+        React.createElement(Icon,{name:"BrainCircuit",size:18}),
+        "Live Agent Reasoning",
+        agentsThinking && React.createElement("span", { style:{ fontSize:"13px", color:theme.warning, animation:"pulse 1.5s infinite", marginLeft:"6px" } }, "...thinking...")
+      ),
+      agentCards
+    ),
+
+    // ── Charts row 2 ──────────────────────────────────────────
+    React.createElement("div", { style:{ display:"grid", gridTemplateColumns:"1.5fr 1fr", gap:"16px" } },
+      // Parameter Trends
+      React.createElement("div", { style: S.card },
+        React.createElement("h3", { style:{marginTop:0} }, "Parameter Trends (Last 20)"),
+        React.createElement("div", { style: S.chart },
+          React.createElement(ResponsiveContainer,{width:"100%",height:"100%"},
+            React.createElement(LineChart, { data:paramTrends, margin:{top:5,right:20,bottom:5,left:0} },
+              React.createElement(CartesianGrid, { strokeDasharray:"3 3", stroke:theme.border }),
+              React.createElement(XAxis, { dataKey:"round", stroke:theme.textMuted }),
+              React.createElement(YAxis, { stroke:theme.textMuted }),
+              React.createElement(RechartsTooltip, { contentStyle:{ backgroundColor:theme.cardBg, borderColor:theme.border, color:theme.text } }),
+              React.createElement(Legend),
+              ...paramKeys.map((k,i)=>React.createElement(Line,{key:k,type:"monotone",dataKey:k,stroke:COLORS[i%COLORS.length],dot:false,isAnimationActive:false}))
+            )
+          )
+        )
+      ),
+      // Experiment Log
+      React.createElement("div", { style: S.card },
+        React.createElement("h3", { style:{marginTop:0} }, "Experiment Log"),
+        React.createElement("div", { style: S.logBox },
+          history.map((h,i)=>
+            React.createElement("div", { key:i, className:"fade-in-up", style:{ marginBottom:"10px", paddingBottom:"10px", borderBottom:`1px solid ${theme.border}` } },
+              React.createElement("div", { style:{ display:"flex", justifyContent:"space-between" } },
+                React.createElement("strong", { style:{ color:theme.accentCyan } }, `Round ${h.round}`),
+                React.createElement("span", { style:{ color: h.score===h.best_score?theme.success:theme.textMuted } }, h.score.toFixed(4))
+              ),
+              React.createElement("div", { style:{ color:theme.textMuted, fontSize:"11px" } }, `[${h.method} — ${h.agent}] Rwd: ${(h.reward||0).toFixed(3)}`),
+              React.createElement("div", { style:{ wordBreak:"break-all", fontSize:"11px" } }, JSON.stringify(Object.fromEntries(Object.entries(h.params).map(([k,v])=>[k,+v.toFixed(4)]))))
+            )
+          ),
+          React.createElement("div", { ref: logEndRef })
+        )
+      )
+    ),
+
+    // ── Method Distribution ───────────────────────────────────
+    methodData.length > 0 && React.createElement("div", { style:{ ...S.card, marginTop:"16px" } },
+      React.createElement("h3", { style:{marginTop:0} }, "Method Usage Distribution"),
+      React.createElement("div", { style:{ height:"180px" } },
+        React.createElement(ResponsiveContainer,{width:"100%",height:"100%"},
+          React.createElement(BarChart, { data:methodData, margin:{top:5,right:20,bottom:5,left:0} },
+            React.createElement(CartesianGrid,{strokeDasharray:"3 3",stroke:theme.border}),
+            React.createElement(XAxis,{dataKey:"name",stroke:theme.textMuted,tick:{fontSize:11}}),
+            React.createElement(YAxis,{stroke:theme.textMuted}),
+            React.createElement(RechartsTooltip,{contentStyle:{backgroundColor:theme.cardBg,borderColor:theme.border,color:theme.text}}),
+            React.createElement(Bar,{dataKey:"count",fill:theme.accentPurple,radius:[4,4,0,0]})
+          )
+        )
+      )
+    ),
+
+    // ── Completion card ───────────────────────────────────────
+    session.status === "complete" && React.createElement("div", {
+      className: "bounce-in",
+      style:{ ...S.card, backgroundImage:`linear-gradient(135deg,${theme.cardBg},${theme.accentPurple}25)`, borderColor:theme.accentPurple, marginTop:"16px" }
+    },
+      React.createElement("h2", { style:{ marginTop:0, color:theme.accentPurple, textAlign:"center" } }, "🏆 Experiment Complete"),
+      React.createElement("div", { style:{ display:"flex", justifyContent:"space-around", margin:"18px 0" } },
+        React.createElement("div", { style:{ textAlign:"center" } },
+          React.createElement("div", { style:S.label }, "Best Score Found"),
+          React.createElement("div", { style:{ ...S.statVal, fontSize:"30px" } }, (session.bestScore||0).toFixed(5))
+        ),
+        React.createElement("div", { style:{ textAlign:"center" } },
+          React.createElement("div", { style:S.label }, "Total Improvement"),
+          React.createElement("div", { style:{ ...S.statVal, fontSize:"30px", color:theme.success } }, `+${(session.improvement||0).toFixed(2)}`)
+        )
+      ),
+      React.createElement("h3", { style:{ textAlign:"center" } }, "Optimal Parameters:"),
+      React.createElement("div", { style:{ display:"flex", flexWrap:"wrap", gap:"10px", justifyContent:"center" } },
+        session.bestParams && Object.entries(session.bestParams).map(([k,v])=>
+          React.createElement("div", { key:k, style:{ backgroundColor:theme.bg, padding:"6px 14px", borderRadius:"20px", border:`1px solid ${theme.accentCyan}`, fontSize:"13px" } },
+            React.createElement("strong",null,`${k}: `), typeof v==="number"?v.toFixed(4):v
+          )
+        )
+      )
+    ),
+
+    // Footer
+    React.createElement("footer", { style:{ textAlign:"center", color:theme.textMuted, fontSize:"11px", marginTop:"24px", paddingBottom:"12px" } },
+      "AutoExperimenter AI — Standalone Edition • All logic runs in your browser • No server required"
+    )
+  );
+}
+
+// ── Error Boundary ────────────────────────────────────────────────
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(e) { return { error: e }; }
+  componentDidCatch(e, info) { console.error("AutoExperimenter render error:", e, info); }
+  render() {
+    if (this.state.error) {
+      return React.createElement('div', {
+        style: { background:'#0f172a', color:'#ef4444', minHeight:'100vh', display:'flex',
+                 flexDirection:'column', alignItems:'center', justifyContent:'center',
+                 fontFamily:"'Courier New',monospace", padding:'40px', textAlign:'center' }
+      },
+        React.createElement('h2', { style:{fontSize:'24px',marginBottom:'16px'} }, '⚠ AutoExperimenter — Render Error'),
+        React.createElement('pre', { style:{background:'#1e293b', padding:'16px', borderRadius:'8px',
+                                           fontSize:'13px', textAlign:'left', maxWidth:'700px',
+                                           overflowX:'auto', color:'#fbbf24', whiteSpace:'pre-wrap'} },
+          String(this.state.error)
+        ),
+        React.createElement('p', { style:{color:'#94a3b8', marginTop:'16px'} },
+          'Open DevTools (F12) → Console for full stack trace.'
+        )
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// ── Mount ─────────────────────────────────────────────────────────
+function mountApp() {
+  const rootEl = document.getElementById('root');
+  if (!rootEl) { console.error('Root element not found'); return; }
+  try {
+    ReactDOM.createRoot(rootEl).render(
+      React.createElement(ErrorBoundary, null, React.createElement(App))
+    );
+  } catch(e) {
+    console.error('Mount failed:', e);
+    rootEl.innerHTML = `<div style="background:#0f172a;color:#ef4444;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:monospace;padding:40px;text-align:center;"><div><h2>⚠ Critical Mount Error</h2><pre style="background:#1e293b;padding:16px;border-radius:8px;color:#fbbf24;">${e.message}\n\n${e.stack||''}</pre><p style="color:#94a3b8">Open DevTools (F12) for details.</p></div></div>`;
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', mountApp);
+} else {
+  mountApp();
+}
+</script>
+</body>
+</html>
